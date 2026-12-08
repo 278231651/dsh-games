@@ -1,0 +1,1592 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; media-src data: blob:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'">
+<title>灵脉修仙</title>
+<style>html,body{margin:0;width:100%;height:100%;height:100dvh;overflow:hidden;background:#000;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;overscroll-behavior:none}canvas{display:block;width:100vw;height:100vh;height:100dvh;touch-action:none;outline:none;-webkit-tap-highlight-color:transparent}</style></head><body><canvas id="game" tabindex="0"></canvas>
+<script>window.addEventListener("keydown",function(e){if(e.key==="Escape")try{parent.postMessage({type:"dsh-wall-escape"},"*")}catch(_){}});window.GAME={"title":"灵脉修仙","rules":{"tapPower":1,"costGrowth":1.15,"critChance":0.12,"critMult":8,"prestigeAt":1000000,"daohangBonus":0.1,"offlineCapHours":8,"startTab":0},"slots":{"background":{"tile":false,"custom":false}},"assets":{"background":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI3ODAiIGhlaWdodD0iMTY4OCIgdmlld0JveD0iMCAwIDc4MCAxNjg4Ij48IS0tIFBsYWNlaG9sZGVyIGZvciAi5LuZ5Z+f6IOM5pmvIjsgZHJhdyBvdmVyIHRoaXMgZmlsZSBvciBnZW5lcmF0ZSBhcnQgZm9yIHRoZSBzbG90LiAtLT48cmVjdCB3aWR0aD0iNzgwIiBoZWlnaHQ9IjE2ODgiIGZpbGw9ImhzbCgxNTIgMzAlIDc4JSkiLz48dGV4dCB4PSI1MCUiIHk9IjUwJSIgZG9taW5hbnQtYmFzZWxpbmU9ImNlbnRyYWwiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZvbnQtZmFtaWx5PSJzYW5zLXNlcmlmIiBmb250LXdlaWdodD0iNzAwIiBmb250LXNpemU9IjI4MSIgZmlsbD0iaHNsKDE1MiA0NSUgMjIlKSI+5LuZPC90ZXh0Pjwvc3ZnPgo="}};</script>
+<script>/* 灵脉修仙 — an idle / incremental game.
+ * Vanilla JS, one classic script. The page defines
+ * window.GAME = {title, rules, slots, assets}.
+ *
+ * Loop: tap to gather 灵气 → hire 弟子 that gather by themselves →
+ * sharpen 心法 → climb milestones → 飞升 (prestige) for permanent 道行.
+ *
+ * Art direction: 古风仙侠 — ink ground, gold hairline, 楷体 headings,
+ * seal accents, drawn vector icons, spring motion. */
+(function () {
+  'use strict';
+
+  var GAME = (typeof window !== 'undefined' && window.GAME) || {};
+  var ASSETS = GAME.assets || {};
+  var SLOTS = GAME.slots || {};
+
+  /* 1. RULES ------------------------------------------------------------ */
+  var DEFAULTS = {
+    tapPower: 1,
+    costGrowth: 1.15,
+    critChance: 0.12,
+    critMult: 8,
+    prestigeAt: 1000000,
+    daohangBonus: 0.10,
+    offlineCapHours: 8,
+    startTab: 0
+  };
+  function num(v, d) { var n = Number(v); return isFinite(n) ? n : d; }
+  var R = {};
+  (function () {
+    var k;
+    for (k in DEFAULTS) R[k] = DEFAULTS[k];
+    var rules = GAME.rules || {};
+    for (k in rules) if (k in DEFAULTS) R[k] = num(rules[k], DEFAULTS[k]);
+    R.costGrowth = Math.max(1.01, R.costGrowth);
+    R.prestigeAt = Math.max(10, R.prestigeAt);
+    R.critChance = Math.max(0, Math.min(0.9, R.critChance));
+    R.daohangBonus = Math.max(0, R.daohangBonus);
+  })();
+
+  /* 2. CONTENT ---------------------------------------------------------- */
+  var GENS = [
+    { i: 0, name: '外门弟子', icon: 'person', cost: 15, rate: 0.5 },
+    { i: 1, name: '内门弟子', icon: 'monk', cost: 150, rate: 4 },
+    { i: 2, name: '炼丹炉', icon: 'cauldron', cost: 1600, rate: 32 },
+    { i: 3, name: '聚灵阵', icon: 'bagua', cost: 22000, rate: 260 },
+    { i: 4, name: '法宝阁', icon: 'sword', cost: 320000, rate: 2200 },
+    { i: 5, name: '仙脉', icon: 'mountain', cost: 5000000, rate: 20000 }
+  ];
+  var MILESTONES = [10, 25, 50, 100];
+  var UPGRADES = [
+    { id: 'tap', name: '凝气诀', desc: '打坐产出 ×2', cost: 60, growth: 9, max: 8 },
+    { id: 'prod', name: '聚灵阵纹', desc: '全部产出 ×1.25', cost: 700, growth: 14, max: 10 },
+    { id: 'crit', name: '天眼通', desc: '暴击率 +4%，暴击倍率 +1', cost: 1800, growth: 11, max: 10 }
+  ];
+  var TABS = ['弟子', '心法', '飞升'];
+
+  /* 3. STATE ------------------------------------------------------------ */
+  var state = {
+    started: false,
+    qi: 0,
+    run: 0,
+    lifetime: 0,
+    daohang: 0,
+    prestiges: 0,
+    gens: [0, 0, 0, 0, 0, 0],
+    up: { tap: 0, prod: 0, crit: 0 }
+  };
+  var heat = 0;
+  var tapCount = 0;
+  var elapsed = 0;
+  var tab = 0;
+  var buyMode = 1;
+  var muted = false;
+  var scrollY = 0;
+  var scrollMax = 0;
+  var scrollDrag = null;
+  var shakeT = 0, shakeAmp = 0;
+  var toastList = [];
+  var floaters = [];
+  var particles = [];
+  var pulses = [];
+  var motes = [];
+  var bgImage = null;
+  var shownQi = 0;
+  var pops = {};
+
+  /* 4. ECONOMY ---------------------------------------------------------- */
+  function prodMult() {
+    return (1 + state.daohang * R.daohangBonus) * Math.pow(1.25, state.up.prod);
+  }
+  function genMult(i) {
+    var m = 1;
+    for (var k = 0; k < MILESTONES.length; k++) {
+      if (state.gens[i] >= MILESTONES[k]) m *= 2;
+    }
+    return m;
+  }
+  function genOutput(i) { return GENS[i].rate * state.gens[i] * genMult(i) * prodMult(); }
+  function rate() {
+    var s = 0;
+    for (var i = 0; i < GENS.length; i++) s += genOutput(i);
+    return s;
+  }
+  function tapValue() {
+    return R.tapPower * Math.pow(2, state.up.tap) * (1 + state.daohang * R.daohangBonus);
+  }
+  function critChance() { return Math.min(0.75, R.critChance + 0.04 * state.up.crit); }
+  function critMult() { return R.critMult + state.up.crit; }
+  function comboMult() { return 1 + heat * 1.5; }
+  function unitCost(g, n) {
+    var base = g.cost * Math.pow(R.costGrowth, state.gens[g.i]);
+    if (n === 1) return base;
+    return base * (Math.pow(R.costGrowth, n) - 1) / (R.costGrowth - 1);
+  }
+  function upCost(u) { return u.cost * Math.pow(u.growth, state.up[u.id] || 0); }
+  function daohangGain() {
+    if (state.run < R.prestigeAt) return 0;
+    return Math.floor(10 * Math.sqrt(state.run / R.prestigeAt));
+  }
+
+  function addQi(v) {
+    state.qi += v;
+    state.run += v;
+    state.lifetime += v;
+  }
+
+  /* 5. ACTIONS ---------------------------------------------------------- */
+  function doTap(x, y) {
+    var base = tapValue() * comboMult();
+    var crit = Math.random() < critChance();
+    var gain = crit ? base * critMult() : base;
+    addQi(gain);
+    tapCount++;
+    heat = Math.min(1, heat + 0.14);
+    burst(x, y, crit ? 24 : 10, crit ? '#F2D98E' : '#A9D9C0');
+    pulses.push({ x: x, y: y, r: 24, max: crit ? 250 : 160, life: 1, color: crit ? '#F2D98E' : '#A9D9C0' });
+    var last = floaters[floaters.length - 1];
+    if (last && last.crit === crit && last.life > 0.72) {
+      last.val += gain;
+      last.size = Math.min(46, last.size + 1.6);
+    } else {
+      var ax = L.altar ? L.altar.cx : x;
+      var ay = L.altar ? L.altar.cy : y;
+      var ar = L.altar ? L.altar.r : 70;
+      floaters.push({
+        x: ax + (Math.random() - 0.5) * ar * 1.05,
+        y: ay - ar * 0.74 + (Math.random() - 0.5) * 12,
+        vy: -72, life: 1, val: gain, crit: crit,
+        color: crit ? '#F2D98E' : '#EADFC8', size: crit ? 36 : 26
+      });
+      if (floaters.length > 8) floaters.shift();
+    }
+    if (crit) { shakeT = 0.22; shakeAmp = 9; blip(660, 0.09, 'triangle', 0.06); }
+    else blip(420 + Math.random() * 60, 0.045, 'sine', 0.035);
+  }
+
+  function buyGen(i, n) {
+    var g = GENS[i];
+    if (!g) return false;
+    n = n || buyMode;
+    var c = unitCost(g, n);
+    if (state.qi < c) return false;
+    state.qi -= c;
+    state.gens[i] += n;
+    pops['g' + i] = 0.34;
+    for (var k = 0; k < MILESTONES.length; k++) {
+      var m = MILESTONES[k];
+      if (state.gens[i] - n < m && state.gens[i] >= m) {
+        toast(g.name + ' ×' + m, '产出翻倍！');
+        blip(880, 0.14, 'triangle', 0.05);
+      }
+    }
+    blip(300, 0.06, 'square', 0.03);
+    return true;
+  }
+
+  function buyUp(id) {
+    var u = null, i;
+    for (i = 0; i < UPGRADES.length; i++) if (UPGRADES[i].id === id) u = UPGRADES[i];
+    if (!u) return false;
+    var lvl = state.up[u.id] || 0;
+    if (lvl >= u.max) return false;
+    var c = upCost(u);
+    if (state.qi < c) return false;
+    state.qi -= c;
+    state.up[u.id] = lvl + 1;
+    pops['u' + u.id] = 0.34;
+    toast(u.name + ' Lv.' + (lvl + 1), u.desc);
+    blip(760, 0.1, 'triangle', 0.045);
+    return true;
+  }
+
+  function canPrestige() { return state.run >= R.prestigeAt; }
+
+  function doPrestige() {
+    if (!canPrestige()) return false;
+    var gain = daohangGain();
+    state.daohang += gain;
+    state.prestiges++;
+    state.qi = 0;
+    state.run = 0;
+    state.gens = [0, 0, 0, 0, 0, 0];
+    state.up = { tap: 0, prod: 0, crit: 0 };
+    heat = 0;
+    scrollY = 0;
+    shakeT = 0.5; shakeAmp = 16;
+    toast('飞升！道行 +' + gain, '产出永久 +' + Math.round(gain * R.daohangBonus * 100) + '%');
+    for (var i = 0; i < 6; i++) {
+      pulses.push({ x: W / 2, y: H * 0.42, r: 10 + i * 6, max: 900, life: 1, color: '#F2D98E' });
+    }
+    blip(520, 0.5, 'sine', 0.07);
+    save();
+    return true;
+  }
+
+  /* 6. FORMATTING ------------------------------------------------------- */
+  function fmt(n) {
+    if (!isFinite(n)) return '∞';
+    if (n < 0) return '-' + fmt(-n);
+    if (n < 10000) return Math.floor(n).toString();
+    if (n < 1e8) return trim(n / 1e4) + '万';
+    if (n < 1e12) return trim(n / 1e8) + '亿';
+    if (n < 1e16) return trim(n / 1e12) + '兆';
+    if (n < 1e20) return trim(n / 1e16) + '京';
+    return n.toExponential(2).replace('e+', 'e');
+  }
+  function trim(v) { return v < 10 ? v.toFixed(2) : (v < 100 ? v.toFixed(1) : Math.floor(v).toString()); }
+  function fmtRate(n) {
+    if (n < 10000) return n < 10 ? n.toFixed(1) : Math.floor(n).toString();
+    return fmt(n);
+  }
+
+  /* 7. CANVAS / SCALE --------------------------------------------------- */
+  var canvas = document.getElementById('game');
+  if (!canvas) {
+    canvas = document.createElement('canvas');
+    canvas.id = 'game';
+    canvas.tabIndex = 0;
+    (document.body || document.documentElement).appendChild(canvas);
+  }
+  var ctx = canvas.getContext('2d');
+  var W = 720, H = 1280, S = 1, dpr = 1, cssW = 0, cssH = 0;
+  var fps = 0, fpsAcc = 0, fpsFrames = 0;
+  var L = { cards: [], tabs: [], buyPill: null, prestigeBtn: null, muteBtn: null, content: null, altar: null };
+  var TAU = Math.PI * 2;
+
+  function layout() {
+    var pad = 24;
+    var headerH = 192;
+    var tabH = 76;
+    var gapTop = 8;
+    var avail = H - headerH - tabH - gapTop - 10;
+    var altarH = Math.max(150, Math.min(380, avail - 660));
+    var contentH = Math.max(260, avail - altarH);
+
+    L.headerH = headerH;
+    L.altar = { cx: W / 2, cy: headerH + altarH / 2, r: Math.min(W * 0.25, altarH * 0.40), h: altarH };
+
+    var tw = (W - pad * 2) / 3;
+    L.tabs = [];
+    for (var t = 0; t < 3; t++) {
+      L.tabs.push({ x: pad + t * tw, y: headerH + altarH + 2, w: tw, h: 56, id: t });
+    }
+
+    L.content = { x: pad, y: headerH + altarH + tabH + gapTop, w: W - pad * 2, h: contentH };
+    L.muteBtn = { x: W - pad - 34, y: 16, w: 34, h: 34 };
+
+    buildCards();
+  }
+
+  function buildCards() {
+    var c = L.content;
+    L.cards = [];
+    L.buyPill = null;
+    L.prestigeBtn = null;
+    if (tab === 0) {
+      var stripH = 52;
+      L.buyPill = { x: c.x, y: c.y, w: 156, h: 38 };
+      var gap = 14;
+      var cw = (c.w - gap) / 2;
+      var rows = 3;
+      var ch = Math.max(140, Math.min(240, (c.h - stripH - gap * (rows - 1)) / rows));
+      var gridH = rows * ch + gap * (rows - 1);
+      var gridTop = c.y + stripH + Math.max(0, (c.h - stripH - gridH) / 2);
+      for (var i = 0; i < GENS.length; i++) {
+        L.cards.push({
+          kind: 'gen', i: i,
+          x: c.x + (i % 2) * (cw + gap),
+          y: gridTop + Math.floor(i / 2) * (ch + gap),
+          w: cw, h: ch
+        });
+      }
+      L.contentNeeded = stripH + gridH;
+    } else if (tab === 1) {
+      var gap2 = 14;
+      var h2 = 150;
+      for (var u = 0; u < UPGRADES.length; u++) {
+        L.cards.push({
+          kind: 'up', i: u,
+          x: c.x, y: c.y + u * (h2 + gap2), w: c.w, h: h2
+        });
+      }
+      L.statsY = c.y + 3 * h2 + 2 * gap2 + 24;
+      L.contentNeeded = 3 * h2 + 2 * gap2 + 24 + 230;
+    } else {
+      var y0 = c.y + 16;
+      L.contentNeeded = 760;
+      L.prestigeBtn = { x: c.x + 40, y: y0 + 596, w: c.w - 80, h: 92 };
+    }
+    scrollMax = Math.max(0, (L.contentNeeded || 0) - (L.content.h - (tab === 0 ? 52 : 0)));
+    scrollY = Math.max(0, Math.min(scrollY, scrollMax));
+  }
+
+  function resize() {
+    cssW = window.innerWidth || 390;
+    cssH = window.innerHeight || 844;
+    dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+    canvas.style.width = cssW + 'px';
+    canvas.style.height = cssH + 'px';
+    S = cssW / W;
+    H = cssH / S;
+    layout();
+    buildMotes();
+    makeNoise();
+    buildBgCache();
+  }
+
+  function buildMotes() {
+    motes = [];
+    for (var i = 0; i < 30; i++) {
+      motes.push({
+        x: Math.random() * W,
+        y: Math.random() * H,
+        r: 0.8 + Math.random() * 2.2,
+        v: 5 + Math.random() * 14,
+        a: 0.06 + Math.random() * 0.18
+      });
+    }
+  }
+
+  /* 8. AUDIO ------------------------------------------------------------ */
+  var audioCtx = null, lastBlip = 0;
+  function ensureAudio() {
+    if (audioCtx || muted) return;
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) audioCtx = new AC();
+    } catch (e) { audioCtx = null; }
+  }
+  function blip(freq, dur, type, vol) {
+    if (!audioCtx || muted) return;
+    var now = (window.performance && performance.now ? performance.now() : Date.now()) / 1000;
+    if (now - lastBlip < 0.035) return;
+    lastBlip = now;
+    try {
+      var o = audioCtx.createOscillator();
+      var g = audioCtx.createGain();
+      o.type = type || 'sine';
+      o.frequency.value = freq;
+      g.gain.setValueAtTime(0.0001, audioCtx.currentTime);
+      g.gain.exponentialRampToValueAtTime(vol || 0.04, audioCtx.currentTime + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + (dur || 0.08));
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(); o.stop(audioCtx.currentTime + (dur || 0.08) + 0.02);
+    } catch (e) { /* ignore */ }
+  }
+
+  /* 9. SAVE / LOAD ------------------------------------------------------ */
+  var SAVE_KEY = 'lingmai-xianxia-v1';
+  function save() {
+    try {
+      localStorage.setItem(SAVE_KEY, JSON.stringify({
+        v: 1,
+        started: state.started,
+        qi: state.qi,
+        run: state.run,
+        lifetime: state.lifetime,
+        daohang: state.daohang,
+        prestiges: state.prestiges,
+        gens: state.gens,
+        up: state.up,
+        muted: muted,
+        at: Date.now()
+      }));
+    } catch (e) { /* storage may be unavailable */ }
+  }
+  function load() {
+    var raw = null;
+    try { raw = localStorage.getItem(SAVE_KEY); } catch (e) { raw = null; }
+    if (!raw) return;
+    var d = null;
+    try { d = JSON.parse(raw); } catch (e) { return; }
+    if (!d || d.v !== 1) return;
+    state.started = !!d.started;
+    state.qi = num(d.qi, 0);
+    state.run = num(d.run, 0);
+    state.lifetime = num(d.lifetime, 0);
+    state.daohang = Math.max(0, num(d.daohang, 0));
+    state.prestiges = Math.max(0, num(d.prestiges, 0));
+    state.up = { tap: 0, prod: 0, crit: 0 };
+    if (d.up) for (var k in state.up) state.up[k] = Math.max(0, Math.floor(num(d.up[k], 0)));
+    state.gens = [0, 0, 0, 0, 0, 0];
+    if (d.gens && d.gens.length) {
+      for (var i = 0; i < 6; i++) state.gens[i] = Math.max(0, Math.floor(num(d.gens[i], 0)));
+    }
+    muted = !!d.muted;
+    shownQi = state.qi;
+    var away = (Date.now() - num(d.at, Date.now())) / 1000;
+    if (away > 90 && state.started) {
+      var gained = rate() * Math.min(away, R.offlineCapHours * 3600);
+      if (gained > 0) {
+        addQi(gained);
+        toast('闭关归来', '+' + fmt(gained) + ' 灵气（离线 ' + fmtAway(away) + '）');
+      }
+    }
+  }
+  function fmtAway(sec) {
+    if (sec < 3600) return Math.floor(sec / 60) + ' 分钟';
+    return (sec / 3600).toFixed(1) + ' 小时';
+  }
+
+  /* 10. INPUT ----------------------------------------------------------- */
+  var lastPointerDown = 0;
+
+  function toUnits(clientX, clientY) {
+    return { x: clientX / S, y: clientY / S };
+  }
+
+  function inside(r, x, y) {
+    return r && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+  }
+
+  function pressAt(clientX, clientY) {
+    ensureAudio();
+    var p = toUnits(clientX, clientY);
+    var x = p.x, y = p.y;
+
+    if (!state.started) {
+      startRun();
+      doTap(x, y);
+      return;
+    }
+    if (inside(L.muteBtn, x, y)) {
+      muted = !muted;
+      if (!muted) ensureAudio();
+      save();
+      return;
+    }
+    var a = L.altar;
+    var dx = x - a.cx, dy = y - a.cy;
+    if (dx * dx + dy * dy <= a.r * a.r * 1.32) {
+      doTap(x, y);
+      return;
+    }
+    for (var t = 0; t < L.tabs.length; t++) {
+      if (inside(L.tabs[t], x, y)) {
+        if (tab !== L.tabs[t].id) { tab = L.tabs[t].id; scrollY = 0; buildCards(); }
+        blip(520, 0.05, 'sine', 0.03);
+        return;
+      }
+    }
+    if (inside(L.buyPill, x, y)) {
+      buyMode = buyMode === 1 ? 10 : (buyMode === 10 ? 100 : 1);
+      blip(600, 0.05, 'sine', 0.03);
+      return;
+    }
+    if (tab === 2 && inside(L.prestigeBtn, x, y)) {
+      doPrestige();
+      return;
+    }
+    var cy = y + scrollY;
+    for (var i = 0; i < L.cards.length; i++) {
+      var c = L.cards[i];
+      if (inside({ x: c.x, y: c.y, w: c.w, h: c.h }, x, cy)) {
+        if (c.kind === 'gen') buyGen(c.i, buyMode);
+        else buyUp(UPGRADES[c.i].id);
+        return;
+      }
+    }
+    // otherwise: start a scroll drag
+    scrollDrag = { y0: clientY, s0: scrollY };
+  }
+
+  function onPointerDown(e) {
+    lastPointerDown = Date.now();
+    ensureAudio();
+    pressAt(e.clientX, e.clientY);
+    if (e.cancelable) e.preventDefault();
+  }
+
+  function onPointerMove(e) {
+    if (!scrollDrag) return;
+    var dy = (e.clientY - scrollDrag.y0) / S;
+    scrollY = Math.max(0, Math.min(scrollMax, scrollDrag.s0 - dy));
+    if (e.cancelable) e.preventDefault();
+  }
+
+  function onPointerUp() { scrollDrag = null; }
+
+  document.addEventListener('pointerdown', onPointerDown, { passive: false });
+  document.addEventListener('pointermove', onPointerMove, { passive: false });
+  document.addEventListener('pointerup', onPointerUp);
+  document.addEventListener('pointercancel', onPointerUp);
+
+  // Synthetic-click fallback (keeps automated taps working).
+  document.addEventListener('click', function (e) {
+    if (Date.now() - lastPointerDown < 600) return;
+    pressAt(e.clientX, e.clientY);
+  });
+
+  document.addEventListener('keydown', function (e) {
+    var k = e.key;
+    if (!state.started) {
+      if (k === 'Enter' || k === ' ') { startRun(); doTap(W / 2, L.altar.cy); e.preventDefault(); }
+      return;
+    }
+    if (k === ' ' || k === 'Enter') { doTap(L.altar.cx, L.altar.cy); e.preventDefault(); return; }
+    if (k === 'Tab') { tab = (tab + 1) % 3; scrollY = 0; buildCards(); e.preventDefault(); return; }
+    if (k === 'm' || k === 'M') { muted = !muted; save(); return; }
+    var n = parseInt(k, 10);
+    if (n >= 1 && n <= 6) { buyGen(n - 1, buyMode); return; }
+    if (k === 'q' || k === 'Q') { buyUp('tap'); return; }
+    if (k === 'w' || k === 'W') { buyUp('prod'); return; }
+    if (k === 'e' || k === 'E') { buyUp('crit'); return; }
+    if (k === 'r' || k === 'R') { doPrestige(); return; }
+  });
+
+  function startRun() {
+    if (state.started) return;
+    state.started = true;
+    toast('开始打坐', '点击灵台凝聚灵气');
+    blip(520, 0.12, 'sine', 0.05);
+  }
+
+  /* 11. EFFECTS --------------------------------------------------------- */
+  function burst(x, y, n, color) {
+    for (var i = 0; i < n; i++) {
+      var ang = Math.random() * Math.PI * 2;
+      var sp = 40 + Math.random() * 210;
+      particles.push({
+        x: x, y: y,
+        vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 40,
+        life: 1, max: 0.5 + Math.random() * 0.5,
+        size: 1.6 + Math.random() * 3, color: color
+      });
+    }
+    if (particles.length > 260) particles.splice(0, particles.length - 260);
+  }
+
+  function toast(title, sub) {
+    toastList.push({ title: title, sub: sub || '', life: 1, t: 0 });
+    while (toastList.length > 2) toastList.shift();
+  }
+
+  /* 12. UPDATE ---------------------------------------------------------- */
+  function update(dt) {
+    if (state.started) {
+      var r = rate();
+      if (r > 0) addQi(r * dt);
+    }
+    // count-up for the 灵气 readout
+    var gap = state.qi - shownQi;
+    if (Math.abs(gap) < 0.6) shownQi = state.qi;
+    else shownQi += gap * Math.min(1, dt * 14);
+
+    elapsed += dt;
+    heat = Math.max(0, heat - dt * 0.32);
+    if (shakeT > 0) shakeT -= dt;
+
+    for (var pk in pops) {
+      pops[pk] -= dt;
+      if (pops[pk] <= 0) delete pops[pk];
+    }
+
+    var i;
+    for (i = particles.length - 1; i >= 0; i--) {
+      var p = particles[i];
+      p.life -= dt / p.max;
+      if (p.life <= 0) { particles.splice(i, 1); continue; }
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      p.vy += 400 * dt;
+      p.vx *= (1 - 1.6 * dt);
+    }
+    for (i = floaters.length - 1; i >= 0; i--) {
+      var f = floaters[i];
+      f.life -= dt / 0.95;
+      if (f.life <= 0) { floaters.splice(i, 1); continue; }
+      f.y += f.vy * dt * easeOutExpo(1 - f.life);
+      f.vy *= (1 - 1.4 * dt);
+    }
+    for (i = pulses.length - 1; i >= 0; i--) {
+      var q = pulses[i];
+      q.life -= dt / 0.55;
+      if (q.life <= 0) { pulses.splice(i, 1); continue; }
+    }
+    for (i = motes.length - 1; i >= 0; i--) {
+      var m = motes[i];
+      m.y -= m.v * dt;
+      m.x += Math.sin(elapsed * 0.5 + i) * 4 * dt;
+      if (m.y < -10) { m.y = H + 10; m.x = Math.random() * W; }
+    }
+    for (i = toastList.length - 1; i >= 0; i--) {
+      var tt = toastList[i];
+      tt.t += dt;
+      if (tt.t > 3.4) { tt.life -= dt * 2.2; if (tt.life <= 0) toastList.splice(i, 1); }
+    }
+  }
+
+  function easeOutExpo(t) { return t >= 1 ? 1 : 1 - Math.pow(2, -10 * t); }
+
+  /* 13. DRAW ------------------------------------------------------------ */
+  var C = {
+    ink: '#0A0806',
+    cardTop: '#211A15',
+    cardBot: '#131010',
+    gold: '#C9A227',
+    goldLt: '#E8C86A',
+    goldPale: '#F2D98E',
+    goldDim: 'rgba(201,162,39,0.30)',
+    goldFaint: 'rgba(201,162,39,0.12)',
+    jade: '#7FB69C',
+    jadeLt: '#A9D9C0',
+    cinnabar: '#A93226',
+    paper: '#EFE3CC',
+    paperDim: '#B9A98C',
+    text: '#EADFC8',
+    textDim: '#8E7F6A',
+    textMute: '#5E5344'
+  };
+  var FONT_TITLE = '"STKaiti","KaiTi","Kaiti SC","SimSun",serif';
+  var FONT_NUM = '"Georgia","Cambria","Times New Roman",serif';
+  var FONT_TEXT = '"SimSun","STSong","Songti SC",serif';
+  var noiseCanvas = null;
+  var bgCache = null;
+
+  function makeNoise() {
+    try {
+      var n = document.createElement('canvas');
+      n.width = 96; n.height = 96;
+      var g = n.getContext('2d');
+      var id = g.createImageData(96, 96);
+      for (var i = 0; i < id.data.length; i += 4) {
+        var v = 110 + Math.random() * 140;
+        id.data[i] = id.data[i + 1] = id.data[i + 2] = v;
+        id.data[i + 3] = Math.random() * 22;
+      }
+      g.putImageData(id, 0, 0);
+      noiseCanvas = n;
+    } catch (e) { noiseCanvas = null; }
+  }
+
+  function setFont(size, weight, kind) {
+    var fam = kind === 'num' ? FONT_NUM : (kind === 'text' ? FONT_TEXT : FONT_TITLE);
+    ctx.font = (weight || 400) + ' ' + size + 'px ' + fam;
+  }
+  function roundRect(x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+  function txt(s, x, y, size, color, weight, align, maxW, kind) {
+    setFont(size, weight, kind);
+    ctx.fillStyle = color;
+    ctx.textAlign = align || 'left';
+    ctx.textBaseline = 'alphabetic';
+    if (maxW) ctx.fillText(s, x, y, maxW); else ctx.fillText(s, x, y);
+  }
+  function txtSp(s, x, y, size, color, weight, gap) {
+    setFont(size, weight, 'title');
+    var chars = s.split('');
+    var i, ws = [], total = 0;
+    for (i = 0; i < chars.length; i++) {
+      ws.push(ctx.measureText(chars[i]).width);
+      total += ws[i] + (i < chars.length - 1 ? gap : 0);
+    }
+    var cx = x - total / 2;
+    ctx.fillStyle = color;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    for (i = 0; i < chars.length; i++) {
+      ctx.fillText(chars[i], cx, y);
+      cx += ws[i] + gap;
+    }
+    return total;
+  }
+  function goldGrad(y0, y1) {
+    var g = ctx.createLinearGradient(0, y0, 0, y1);
+    g.addColorStop(0, '#F7E6B0');
+    g.addColorStop(0.45, '#E8C86A');
+    g.addColorStop(1, '#C9A227');
+    return g;
+  }
+
+  /* 印章: a cinnabar seal with one character */
+  function drawSeal(x, y, s, ch) {
+    roundRect(x, y, s, s, 3);
+    ctx.fillStyle = C.cinnabar;
+    ctx.fill();
+    roundRect(x + 2.5, y + 2.5, s - 5, s - 5, 2);
+    ctx.strokeStyle = 'rgba(239,227,204,0.55)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    txt(ch, x + s / 2, y + s * 0.72, s * 0.62, C.paper, 700, 'center', s - 6);
+  }
+
+  /* 云纹 divider: hairline with a centre diamond and two curls */
+  function drawDivider(y, alpha) {
+    var pad = 24;
+    ctx.save();
+    ctx.globalAlpha = alpha === undefined ? 1 : alpha;
+    var lg = ctx.createLinearGradient(pad, 0, W - pad, 0);
+    lg.addColorStop(0, 'rgba(201,162,39,0)');
+    lg.addColorStop(0.5, 'rgba(201,162,39,0.42)');
+    lg.addColorStop(1, 'rgba(201,162,39,0)');
+    ctx.strokeStyle = lg;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(pad, y);
+    ctx.lineTo(W / 2 - 22, y);
+    ctx.moveTo(W / 2 + 22, y);
+    ctx.lineTo(W - pad, y);
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(201,162,39,0.75)';
+    ctx.beginPath();
+    ctx.moveTo(W / 2, y - 5);
+    ctx.lineTo(W / 2 + 5, y);
+    ctx.lineTo(W / 2, y + 5);
+    ctx.lineTo(W / 2 - 5, y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  /* 八卦 ring used by the altar and the prestige emblem */
+  function drawBaguaRing(cx, cy, r, alpha, spin) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(spin);
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = C.gold;
+    var i;
+    for (i = 0; i < 24; i++) {
+      var ang = (i / 24) * TAU;
+      var len = i % 3 === 0 ? r * 0.10 : r * 0.055;
+      ctx.lineWidth = i % 3 === 0 ? 2 : 1;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(ang) * r, Math.sin(ang) * r);
+      ctx.lineTo(Math.cos(ang) * (r + len), Math.sin(ang) * (r + len));
+      ctx.stroke();
+    }
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, TAU);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /* 弟子 icons — pure vectors, one stroke weight */
+  function drawIcon(kind, cx, cy, s, color, lw) {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lw || Math.max(1.4, s * 0.055);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (kind === 'person') {
+      ctx.beginPath();
+      ctx.arc(cx, cy - s * 0.17, s * 0.125, 0, TAU);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx - s * 0.21, cy + s * 0.26);
+      ctx.quadraticCurveTo(cx, cy - s * 0.02, cx + s * 0.21, cy + s * 0.26);
+      ctx.stroke();
+    } else if (kind === 'monk') {
+      ctx.beginPath();
+      ctx.arc(cx, cy - s * 0.14, s * 0.115, 0, TAU);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy - s * 0.14, s * 0.25, Math.PI * 1.12, Math.PI * 1.88);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx - s * 0.22, cy + s * 0.26);
+      ctx.quadraticCurveTo(cx, cy + s * 0.02, cx + s * 0.22, cy + s * 0.26);
+      ctx.stroke();
+    } else if (kind === 'cauldron') {
+      ctx.beginPath();
+      ctx.moveTo(cx - s * 0.23, cy - s * 0.12);
+      ctx.lineTo(cx + s * 0.23, cy - s * 0.12);
+      ctx.lineTo(cx + s * 0.16, cy + s * 0.12);
+      ctx.quadraticCurveTo(cx, cy + s * 0.24, cx - s * 0.16, cy + s * 0.12);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx - s * 0.28, cy - s * 0.12);
+      ctx.lineTo(cx + s * 0.28, cy - s * 0.12);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx - s * 0.09, cy + s * 0.22);
+      ctx.lineTo(cx - s * 0.11, cy + s * 0.30);
+      ctx.moveTo(cx + s * 0.09, cy + s * 0.22);
+      ctx.lineTo(cx + s * 0.11, cy + s * 0.30);
+      ctx.stroke();
+    } else if (kind === 'bagua') {
+      var r = s * 0.30;
+      ctx.beginPath();
+      for (var i = 0; i < 8; i++) {
+        var a = i * TAU / 8 + Math.PI / 8;
+        var px = cx + Math.cos(a) * r, py = cy + Math.sin(a) * r;
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy, s * 0.145, 0, TAU);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx - s * 0.10, cy - s * 0.06);
+      ctx.lineTo(cx + s * 0.10, cy - s * 0.06);
+      ctx.moveTo(cx - s * 0.10, cy);
+      ctx.lineTo(cx + s * 0.10, cy);
+      ctx.moveTo(cx - s * 0.10, cy + s * 0.06);
+      ctx.lineTo(cx + s * 0.10, cy + s * 0.06);
+      ctx.stroke();
+    } else if (kind === 'sword') {
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - s * 0.32);
+      ctx.lineTo(cx + s * 0.055, cy - s * 0.08);
+      ctx.lineTo(cx + s * 0.055, cy + s * 0.10);
+      ctx.lineTo(cx, cy + s * 0.16);
+      ctx.lineTo(cx - s * 0.055, cy + s * 0.10);
+      ctx.lineTo(cx - s * 0.055, cy - s * 0.08);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx - s * 0.18, cy + s * 0.15);
+      ctx.lineTo(cx + s * 0.18, cy + s * 0.15);
+      ctx.moveTo(cx, cy + s * 0.15);
+      ctx.lineTo(cx, cy + s * 0.30);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy + s * 0.33, s * 0.035, 0, TAU);
+      ctx.fillStyle = color;
+      ctx.fill();
+    } else {
+      // mountain
+      ctx.beginPath();
+      ctx.moveTo(cx - s * 0.32, cy + s * 0.22);
+      ctx.lineTo(cx - s * 0.13, cy - s * 0.10);
+      ctx.lineTo(cx + s * 0.01, cy + s * 0.06);
+      ctx.lineTo(cx + s * 0.14, cy - s * 0.21);
+      ctx.lineTo(cx + s * 0.32, cy + s * 0.22);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function paintBackground(g) {
+    var lg = g.createLinearGradient(0, 0, 0, H);
+    lg.addColorStop(0, '#0C0908');
+    lg.addColorStop(0.42, '#15100E');
+    lg.addColorStop(0.75, '#100C0A');
+    lg.addColorStop(1, '#070505');
+    g.fillStyle = lg;
+    g.fillRect(0, 0, W, H);
+
+    if (bgImage && SLOTS.background && SLOTS.background.custom) {
+      g.save();
+      g.globalAlpha = 0.32;
+      var iw = bgImage.width || 1, ih = bgImage.height || 1;
+      var sc = Math.max(W / iw, H / ih);
+      g.drawImage(bgImage, (W - iw * sc) / 2, (H - ih * sc) / 2, iw * sc, ih * sc);
+      g.restore();
+    }
+
+    // ink clouds
+    var i, cl = [
+      [W * 0.18, H * 0.22, W * 0.55, 'rgba(58,44,32,0.20)'],
+      [W * 0.86, H * 0.38, W * 0.60, 'rgba(40,52,48,0.16)'],
+      [W * 0.42, H * 0.70, W * 0.75, 'rgba(30,26,22,0.30)']
+    ];
+    for (i = 0; i < cl.length; i++) {
+      var cg = g.createRadialGradient(cl[i][0], cl[i][1], 0, cl[i][0], cl[i][1], cl[i][2]);
+      cg.addColorStop(0, cl[i][3]);
+      cg.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = cg;
+      g.fillRect(0, 0, W, H);
+    }
+
+    // warm glow behind the altar
+    var rg = g.createRadialGradient(W * 0.5, L.headerH + L.altar.h * 0.5, 0, W * 0.5, L.headerH + L.altar.h * 0.5, W * 0.85);
+    rg.addColorStop(0, 'rgba(201,162,39,0.10)');
+    rg.addColorStop(1, 'rgba(201,162,39,0)');
+    g.fillStyle = rg;
+    g.fillRect(0, 0, W, H);
+
+    if (noiseCanvas) {
+      var pat = g.createPattern(noiseCanvas, 'repeat');
+      if (pat) {
+        g.save();
+        g.globalAlpha = 0.45;
+        g.fillStyle = pat;
+        g.fillRect(0, 0, W, H);
+        g.restore();
+      }
+    }
+
+    // vignette
+    var vg = g.createRadialGradient(W / 2, H * 0.45, H * 0.22, W / 2, H * 0.45, H * 0.85);
+    vg.addColorStop(0, 'rgba(0,0,0,0)');
+    vg.addColorStop(1, 'rgba(0,0,0,0.55)');
+    g.fillStyle = vg;
+    g.fillRect(0, 0, W, H);
+  }
+
+  function buildBgCache() {
+    if (!canvas.width || !canvas.height) return;
+    try {
+      var c = document.createElement('canvas');
+      c.width = canvas.width;
+      c.height = canvas.height;
+      var g = c.getContext('2d');
+      var k = dpr * S;
+      g.setTransform(k, 0, 0, k, 0, 0);
+      paintBackground(g);
+      bgCache = c;
+    } catch (e) { bgCache = null; }
+  }
+
+  function drawBackground() {
+    if (bgCache) {
+      ctx.drawImage(bgCache, 0, 0, W, H);
+    } else {
+      paintBackground(ctx);
+    }
+    for (var i = 0; i < motes.length; i++) {
+      var m = motes[i];
+      ctx.beginPath();
+      ctx.arc(m.x, m.y, m.r, 0, TAU);
+      ctx.fillStyle = 'rgba(232,200,106,' + m.a + ')';
+      ctx.fill();
+    }
+  }
+
+  function drawHeader() {
+    var pad = 24;
+
+    // title + seal
+    txt('灵脉修仙', pad, 50, 36, goldGrad(24, 52), 700);
+    setFont(36, 700, 'title');
+    var tw = ctx.measureText('灵脉修仙').width;
+    drawSeal(pad + tw + 14, 24, 30, '灵');
+
+    // mute
+    var b = L.muteBtn;
+    ctx.beginPath();
+    ctx.arc(b.x + b.w / 2, b.y + b.h / 2, b.w / 2, 0, TAU);
+    ctx.fillStyle = 'rgba(201,162,39,0.06)';
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = muted ? 'rgba(201,162,39,0.20)' : C.goldDim;
+    ctx.stroke();
+    txt(muted ? '静' : '音', b.x + b.w / 2, b.y + 25, 19, muted ? C.textMute : C.paperDim, 400, 'center', b.w - 4);
+
+    // 道行 badge
+    if (state.daohang > 0) {
+      var label = '道行 ' + fmt(state.daohang);
+      setFont(19, 400, 'title');
+      var wpx = ctx.measureText(label).width + 26;
+      roundRect(b.x - 12 - wpx, b.y + 2, wpx, 30, 15);
+      ctx.fillStyle = 'rgba(201,162,39,0.10)';
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = C.goldDim;
+      ctx.stroke();
+      txt(label, b.x - 12 - wpx / 2, b.y + 23, 19, C.goldLt, 400, 'center', wpx - 8);
+    }
+
+    // 灵气
+    txt('灵 气', pad, 90, 17, C.textDim, 400, 'left', undefined, 'text');
+    txt(fmt(shownQi), pad, 146, 56, goldGrad(102, 148), 700, 'left', W * 0.60, 'num');
+
+    var r = rate();
+    txt('+' + fmtRate(r) + '/秒', W - pad, 118, 25, r > 0 ? C.jadeLt : C.textMute, 400, 'right', undefined, 'num');
+    txt('打坐 +' + fmtRate(tapValue() * comboMult()), W - pad, 148, 18, C.textDim, 400, 'right', undefined, 'text');
+
+    drawDivider(166, 0.9);
+
+    // prestige progress
+    var barW = W - pad * 2;
+    var barY = 184;
+    var prog = Math.max(0, Math.min(1, state.run / R.prestigeAt));
+    txt('飞升 ' + Math.floor(prog * 100) + '%', W - pad, barY - 6, 17, C.textMute, 400, 'right', undefined, 'text');
+    ctx.fillStyle = 'rgba(201,162,39,0.10)';
+    ctx.fillRect(pad, barY, barW, 3);
+    if (prog > 0) {
+      var pg = ctx.createLinearGradient(pad, 0, pad + barW, 0);
+      pg.addColorStop(0, 'rgba(127,182,156,0.85)');
+      pg.addColorStop(1, C.goldLt);
+      ctx.fillStyle = pg;
+      ctx.fillRect(pad, barY, Math.max(3, barW * prog), 3);
+    }
+    if (prog > 0.02) {
+      ctx.beginPath();
+      ctx.arc(pad + barW * prog, barY + 1.5, 3.4, 0, TAU);
+      ctx.fillStyle = C.goldPale;
+      ctx.fill();
+    }
+  }
+
+  function drawAltar() {
+    var a = L.altar;
+    var t = elapsed;
+    var breathe = 1 + Math.sin(t * 1.6) * 0.015;
+
+    // halo
+    var rg = ctx.createRadialGradient(a.cx, a.cy, a.r * 0.2, a.cx, a.cy, a.r * 1.75);
+    rg.addColorStop(0, 'rgba(201,162,39,0.16)');
+    rg.addColorStop(0.5, 'rgba(201,162,39,0.05)');
+    rg.addColorStop(1, 'rgba(201,162,39,0)');
+    ctx.fillStyle = rg;
+    ctx.beginPath();
+    ctx.arc(a.cx, a.cy, a.r * 1.75, 0, TAU);
+    ctx.fill();
+
+    drawBaguaRing(a.cx, a.cy, a.r * 1.10, 0.42, t * 0.10);
+
+    // disc
+    ctx.beginPath();
+    ctx.arc(a.cx, a.cy, a.r * breathe, 0, TAU);
+    var dg = ctx.createRadialGradient(a.cx, a.cy - a.r * 0.35, a.r * 0.05, a.cx, a.cy, a.r);
+    dg.addColorStop(0, 'rgba(52,44,32,0.92)');
+    dg.addColorStop(0.55, 'rgba(26,22,18,0.94)');
+    dg.addColorStop(1, 'rgba(12,10,8,0.96)');
+    ctx.fillStyle = dg;
+    ctx.fill();
+
+    // inner warmth
+    var warm = ctx.createRadialGradient(a.cx, a.cy, 0, a.cx, a.cy, a.r * 0.72);
+    warm.addColorStop(0, 'rgba(201,162,39,' + (0.16 + heat * 0.16) + ')');
+    warm.addColorStop(1, 'rgba(201,162,39,0)');
+    ctx.fillStyle = warm;
+    ctx.beginPath();
+    ctx.arc(a.cx, a.cy, a.r * 0.72, 0, TAU);
+    ctx.fill();
+
+    // gold rim, brighter with heat
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = heat > 0.02
+      ? 'rgba(242,217,142,' + (0.55 + heat * 0.40) + ')'
+      : 'rgba(201,162,39,0.55)';
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(a.cx, a.cy, a.r * 0.90, 0, TAU);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(201,162,39,0.18)';
+    ctx.stroke();
+
+    txt('打 坐', a.cx, a.cy - 14, 36, C.paper, 700, 'center');
+    txt('+' + fmtRate(tapValue() * comboMult()), a.cx, a.cy + 42, 26, C.goldPale, 400, 'center', undefined, 'num');
+
+    if (heat > 0.03) {
+      var hy = a.cy + a.r + 46;
+      var hw = a.r * 1.55;
+      txt('心流 ×' + comboMult().toFixed(2), a.cx, hy - 14, 19, C.goldLt, 400, 'center');
+      ctx.fillStyle = 'rgba(201,162,39,0.12)';
+      ctx.fillRect(a.cx - hw / 2, hy, hw, 3);
+      ctx.fillStyle = C.goldLt;
+      ctx.fillRect(a.cx - hw / 2, hy, Math.max(3, hw * heat), 3);
+    }
+  }
+
+  function drawTabs() {
+    for (var i = 0; i < L.tabs.length; i++) {
+      var t = L.tabs[i];
+      var on = tab === t.id;
+      if (i > 0) {
+        ctx.strokeStyle = 'rgba(201,162,39,0.12)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(t.x, t.y + 14);
+        ctx.lineTo(t.x, t.y + t.h - 14);
+        ctx.stroke();
+      }
+      txt(TABS[i], t.x + t.w / 2, t.y + 38, 26, on ? C.goldPale : C.textMute, on ? 700 : 400, 'center');
+      if (on) {
+        var ux = t.x + t.w * 0.26, uw = t.w * 0.48;
+        var ug = ctx.createLinearGradient(ux, 0, ux + uw, 0);
+        ug.addColorStop(0, 'rgba(201,162,39,0)');
+        ug.addColorStop(0.5, C.goldLt);
+        ug.addColorStop(1, 'rgba(201,162,39,0)');
+        ctx.fillStyle = ug;
+        ctx.fillRect(ux, t.y + t.h - 6, uw, 2);
+      }
+    }
+  }
+
+  function cardBase(x, y, w, h, afford) {
+    roundRect(x, y, w, h, 8);
+    var cg = ctx.createLinearGradient(x, y, x, y + h);
+    cg.addColorStop(0, C.cardTop);
+    cg.addColorStop(1, C.cardBot);
+    ctx.fillStyle = cg;
+    ctx.fill();
+
+    // inner hairline frame
+    roundRect(x + 5, y + 5, w - 10, h - 10, 4);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = afford ? 'rgba(201,162,39,0.16)' : 'rgba(201,162,39,0.07)';
+    ctx.stroke();
+
+    roundRect(x, y, w, h, 8);
+    ctx.lineWidth = afford ? 1.4 : 1;
+    ctx.strokeStyle = afford ? 'rgba(232,200,106,0.85)' : 'rgba(201,162,39,0.26)';
+    ctx.stroke();
+  }
+
+  function popScale(key) {
+    var v = pops[key];
+    if (!v) return 1;
+    var k = v / 0.34;
+    return 1 + Math.sin(Math.PI * k) * 0.045;
+  }
+
+  function drawGenCard(c, yOff) {
+    var g = GENS[c.i];
+    var n = buyMode;
+    var cost = unitCost(g, n);
+    var afford = state.qi >= cost;
+    var owned = state.gens[c.i];
+    var y = c.y - yOff;
+
+    ctx.save();
+    var ps = popScale('g' + c.i);
+    if (ps !== 1) {
+      var ccx = c.x + c.w / 2, ccy = y + c.h / 2;
+      ctx.translate(ccx, ccy); ctx.scale(ps, ps); ctx.translate(-ccx, -ccy);
+    }
+
+    cardBase(c.x, y, c.w, c.h, afford);
+
+    // icon medallion
+    var ix = c.x + 46, iy = y + 54;
+    ctx.beginPath();
+    ctx.arc(ix, iy, 27, 0, TAU);
+    ctx.fillStyle = 'rgba(201,162,39,0.05)';
+    ctx.fill();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = owned > 0 ? 'rgba(201,162,39,0.55)' : 'rgba(201,162,39,0.22)';
+    ctx.stroke();
+    drawIcon(g.icon, ix, iy, 40, owned > 0 ? C.goldPale : C.textDim);
+
+    txt(g.name, c.x + 88, y + 46, 26, owned > 0 ? C.text : C.paperDim, 700, 'left', c.w - 100);
+    txt('×' + fmt(owned), c.x + 88, y + 76, 21, owned > 0 ? C.jadeLt : C.textMute, 400, 'left', c.w - 100, 'num');
+
+    txt('+' + fmtRate(genOutput(c.i)) + '/秒', c.x + 20, y + 112, 18, C.textDim, 400, 'left', c.w - 40, 'text');
+
+    // next milestone nudge
+    var nextM = 0, q;
+    for (q = 0; q < MILESTONES.length; q++) {
+      if (owned < MILESTONES[q]) { nextM = MILESTONES[q]; break; }
+    }
+    if (nextM) {
+      txt('距 ×' + nextM + ' 翻倍 · 还差 ' + (nextM - owned), c.x + 20, y + 140, 16,
+        owned > 0 ? 'rgba(201,162,39,0.72)' : C.textMute, 400, 'left', c.w - 40, 'text');
+    } else {
+      txt('已达最高倍率 ×16', c.x + 20, y + 140, 16, 'rgba(201,162,39,0.72)', 400, 'left', c.w - 40, 'text');
+    }
+
+    // milestones: diamonds
+    for (var m = 0; m < MILESTONES.length; m++) {
+      var got = owned >= MILESTONES[m];
+      var dx = c.x + c.w - 22 - m * 14, dy = y + 28;
+      ctx.beginPath();
+      ctx.moveTo(dx, dy - 3.4);
+      ctx.lineTo(dx + 3.4, dy);
+      ctx.lineTo(dx, dy + 3.4);
+      ctx.lineTo(dx - 3.4, dy);
+      ctx.closePath();
+      ctx.fillStyle = got ? C.goldLt : 'rgba(201,162,39,0.16)';
+      ctx.fill();
+    }
+
+    // buy button
+    var bw = c.w - 36, bh = 44, bx = c.x + 18, by = y + c.h - bh - 14;
+    roundRect(bx, by, bw, bh, 5);
+    if (afford) {
+      var bg = ctx.createLinearGradient(bx, by, bx, by + bh);
+      bg.addColorStop(0, 'rgba(201,162,39,0.22)');
+      bg.addColorStop(1, 'rgba(201,162,39,0.10)');
+      ctx.fillStyle = bg;
+      ctx.fill();
+    }
+    roundRect(bx, by, bw, bh, 5);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = afford ? 'rgba(232,200,106,0.70)' : 'rgba(201,162,39,0.18)';
+    ctx.stroke();
+    txt('买 ' + n + ' · ' + fmt(cost), bx + bw / 2, by + 29,
+      20, afford ? C.goldPale : C.textMute, 400, 'center', bw - 18, 'text');
+    ctx.restore();
+  }
+
+  function drawUpCard(c, yOff) {
+    var u = UPGRADES[c.i];
+    var lvl = state.up[u.id] || 0;
+    var maxed = lvl >= u.max;
+    var cost = upCost(u);
+    var afford = !maxed && state.qi >= cost;
+    var y = c.y - yOff;
+
+    ctx.save();
+    var ps = popScale('u' + u.id);
+    if (ps !== 1) {
+      var ccx = c.x + c.w / 2, ccy = y + c.h / 2;
+      ctx.translate(ccx, ccy); ctx.scale(ps, ps); ctx.translate(-ccx, -ccy);
+    }
+
+    cardBase(c.x, y, c.w, c.h, afford);
+
+    txt(u.name, c.x + 24, y + 46, 28, C.text, 700, 'left', c.w - 200);
+    txt(u.desc, c.x + 24, y + 78, 19, C.textDim, 400, 'left', c.w - 200, 'text');
+    txt('Lv.' + lvl + ' / ' + u.max, c.x + c.w - 24, y + 46, 21, C.jadeLt, 400, 'right', undefined, 'num');
+
+    var bw = 148, bh = 42, bx = c.x + c.w - 24 - bw, by = y + c.h - bh - 16;
+    roundRect(bx, by, bw, bh, 5);
+    if (afford) {
+      ctx.fillStyle = 'rgba(201,162,39,0.16)';
+      ctx.fill();
+    }
+    roundRect(bx, by, bw, bh, 5);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = maxed ? 'rgba(201,162,39,0.12)' : (afford ? 'rgba(232,200,106,0.70)' : 'rgba(201,162,39,0.18)');
+    ctx.stroke();
+    txt(maxed ? '已圆满' : fmt(cost), bx + bw / 2, by + 28, 20,
+      maxed ? C.textMute : (afford ? C.goldPale : C.textMute), 400, 'center', bw - 14, 'text');
+    ctx.restore();
+  }
+
+  function drawPrestigeTab() {
+    var c = L.content;
+    var gain = daohangGain();
+    var can = canPrestige();
+    var y0 = c.y + 16;
+
+    txt('飞升转世', c.x, y0 + 42, 34, C.text, 700);
+    txt('散尽此生修为，换得永恒道行。', c.x, y0 + 78, 20, C.textDim, 400, undefined, undefined, 'text');
+
+    // 道行 emblem with bagua ring
+    var ex = W / 2, ey = y0 + 236, er = 100;
+    drawBaguaRing(ex, ey, er + 12, 0.30, -elapsed * 0.08);
+    ctx.beginPath();
+    ctx.arc(ex, ey, er, 0, TAU);
+    var eg = ctx.createRadialGradient(ex, ey - er * 0.4, er * 0.05, ex, ey, er);
+    eg.addColorStop(0, 'rgba(60,48,26,0.95)');
+    eg.addColorStop(0.65, 'rgba(28,23,16,0.95)');
+    eg.addColorStop(1, 'rgba(12,10,8,0.96)');
+    ctx.fillStyle = eg;
+    ctx.fill();
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = 'rgba(201,162,39,0.55)';
+    ctx.stroke();
+    txt('道 行', ex, ey - 30, 20, C.paperDim, 400, 'center');
+    txt(fmt(state.daohang), ex, ey + 30, 50, goldGrad(ey - 20, ey + 34), 700, 'center', er * 1.5, 'num');
+
+    var prog = Math.max(0, Math.min(1, state.run / R.prestigeAt));
+    ctx.fillStyle = 'rgba(201,162,39,0.10)';
+    ctx.fillRect(c.x, y0 + 372, c.w, 4);
+    if (prog > 0) {
+      var gg = ctx.createLinearGradient(c.x, 0, c.x + c.w, 0);
+      gg.addColorStop(0, 'rgba(127,182,156,0.85)');
+      gg.addColorStop(1, C.goldLt);
+      ctx.fillStyle = gg;
+      ctx.fillRect(c.x, y0 + 372, Math.max(4, c.w * prog), 4);
+    }
+    txt('当前修为 ' + fmt(state.run) + ' / ' + fmt(R.prestigeAt), c.x, y0 + 408, 19, C.textDim, 400, undefined, undefined, 'text');
+    txt('已有道行 ' + fmt(state.daohang), c.x + c.w, y0 + 408, 19, C.textDim, 400, 'right', undefined, 'text');
+
+    txt(can ? '可获得道行 +' + gain : '尚不可飞升', c.x, y0 + 460, 31,
+      can ? goldGrad(y0 + 434, y0 + 464) : C.textMute, 700);
+
+    var tips = [
+      '飞升重置：灵气 · 弟子 · 心法',
+      '永久保留：道行与修行统计',
+      '每 1 点道行：产出与打坐 +' + Math.round(R.daohangBonus * 100) + '%'
+    ];
+    for (var i = 0; i < tips.length; i++) {
+      txt(tips[i], c.x, y0 + 502 + i * 27, 18, C.textMute, 400, undefined, undefined, 'text');
+    }
+
+    var b = L.prestigeBtn;
+    roundRect(b.x, b.y, b.w, b.h, 6);
+    if (can) {
+      var pg = ctx.createLinearGradient(b.x, b.y, b.x, b.y + b.h);
+      pg.addColorStop(0, 'rgba(232,200,106,0.95)');
+      pg.addColorStop(1, 'rgba(201,162,39,0.88)');
+      ctx.fillStyle = pg;
+      ctx.fill();
+      roundRect(b.x + 4, b.y + 4, b.w - 8, b.h - 8, 4);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(40,30,10,0.35)';
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = 'rgba(201,162,39,0.05)';
+      ctx.fill();
+      roundRect(b.x, b.y, b.w, b.h, 6);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(201,162,39,0.20)';
+      ctx.stroke();
+    }
+    txt(can ? '飞 升 · 道行 +' + gain : '修为不足', b.x + b.w / 2, b.y + 58, 29,
+      can ? '#231708' : C.textMute, 700, 'center', b.w - 30);
+
+    txt('已飞升 ' + state.prestiges + ' 次 · 产出加成 ×' + (1 + state.daohang * R.daohangBonus).toFixed(2),
+      c.x + c.w / 2, y0 + 728, 18, C.textMute, 400, 'center', c.w, 'text');
+  }
+
+  function drawStatsCard(y) {
+    var c = L.content;
+    var h = 230;
+    cardBase(c.x, y, c.w, h, false);
+    txt('修行统计', c.x + 24, y + 42, 25, C.text, 700);
+
+    var rows = [
+      ['累计灵气', fmt(state.lifetime)],
+      ['每秒产出', fmtRate(rate())],
+      ['打坐次数', fmt(tapCount)],
+      ['飞升次数', state.prestiges + ' 次'],
+      ['道行加成', '×' + (1 + state.daohang * R.daohangBonus).toFixed(2)]
+    ];
+    for (var i = 0; i < rows.length; i++) {
+      var yy = y + 82 + i * 29;
+      if (i > 0) {
+        ctx.strokeStyle = 'rgba(201,162,39,0.07)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(c.x + 24, yy - 21);
+        ctx.lineTo(c.x + c.w - 24, yy - 21);
+        ctx.stroke();
+      }
+      txt(rows[i][0], c.x + 24, yy, 18, C.textDim, 400, 'left', undefined, 'text');
+      txt(rows[i][1], c.x + c.w - 24, yy, 20, C.jadeLt, 400, 'right', undefined, 'num');
+    }
+  }
+
+  function drawContent() {
+    var c = L.content;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(c.x - 8, c.y, c.w + 16, c.h);
+    ctx.clip();
+
+    if (tab === 0 && L.buyPill) {
+      var p = L.buyPill;
+      roundRect(p.x, p.y, p.w, p.h, 19);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(201,162,39,0.45)';
+      ctx.stroke();
+      txt('每次购买 ×' + buyMode, p.x + p.w / 2, p.y + 26, 19, C.goldLt, 400, 'center', p.w - 14, 'text');
+      txt('点卡片购买', c.x + c.w, p.y + 26, 17, C.textMute, 400, 'right', undefined, 'text');
+    }
+
+    var yOff = scrollY;
+    for (var i = 0; i < L.cards.length; i++) {
+      var card = L.cards[i];
+      if (card.y - yOff > c.y + c.h + 40 || card.y + card.h - yOff < c.y - 40) continue;
+      if (card.kind === 'gen') drawGenCard(card, yOff);
+      else drawUpCard(card, yOff);
+    }
+    if (tab === 2) drawPrestigeTab();
+    if (tab === 1 && L.statsY) drawStatsCard(L.statsY - yOff);
+    ctx.restore();
+
+    if (scrollMax > 0) {
+      var trackH = c.h - 10;
+      var thumbH = Math.max(36, trackH * (c.h - (tab === 0 ? 52 : 0)) / (L.contentNeeded || c.h));
+      var ty = c.y + 5 + (trackH - thumbH) * (scrollY / scrollMax);
+      ctx.fillStyle = 'rgba(201,162,39,0.25)';
+      ctx.fillRect(c.x + c.w + 3, ty, 2, thumbH);
+    }
+  }
+
+  function drawEffects() {
+    var i;
+    for (i = 0; i < pulses.length; i++) {
+      var q = pulses[i];
+      var p = 1 - q.life;
+      var r = q.r + (q.max - q.r) * p;
+      ctx.beginPath();
+      ctx.arc(q.x, q.y, r, 0, TAU);
+      ctx.strokeStyle = q.color;
+      ctx.globalAlpha = q.life * 0.55;
+      ctx.lineWidth = 2.4 * q.life + 0.6;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    for (i = 0; i < particles.length; i++) {
+      var pt = particles[i];
+      ctx.globalAlpha = Math.max(0, pt.life);
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, pt.size * pt.life, 0, TAU);
+      ctx.fillStyle = pt.color;
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    for (i = 0; i < floaters.length; i++) {
+      var f = floaters[i];
+      ctx.globalAlpha = Math.max(0, Math.min(1, f.life * 1.35));
+      txt((f.crit ? '暴击 +' : '+') + fmt(f.val), f.x, f.y, f.size, f.color, 700, 'center', undefined, 'num');
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawToasts() {
+    var y = L.headerH + 8;
+    for (var i = toastList.length - 1; i >= 0; i--) {
+      var t = toastList[i];
+      var a = Math.max(0, Math.min(1, t.t < 0.2 ? t.t / 0.2 : t.life));
+      var w = W - 110;
+      var h = 56;
+      var x = 55;
+      ctx.globalAlpha = a;
+      roundRect(x, y, w, h, 6);
+      ctx.fillStyle = 'rgba(24,19,15,0.95)';
+      ctx.fill();
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(201,162,39,0.42)';
+      ctx.stroke();
+      ctx.fillStyle = C.cinnabar;
+      ctx.fillRect(x + 12, y + 16, 2.5, h - 32);
+      txt(t.title, x + 24, y + 25, 21, C.paper, 700, 'left', w - 42);
+      txt(t.sub, x + 24, y + 46, 17, C.textDim, 400, 'left', w - 42, 'text');
+      y += h + 8;
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function drawTitle() {
+    ctx.fillStyle = 'rgba(6,5,4,0.62)';
+    ctx.fillRect(0, 0, W, H);
+
+    var cx = W / 2, cy = H * 0.38;
+
+    var rg = ctx.createRadialGradient(cx, cy - 40, 0, cx, cy - 40, W * 0.72);
+    rg.addColorStop(0, 'rgba(201,162,39,0.13)');
+    rg.addColorStop(1, 'rgba(201,162,39,0)');
+    ctx.fillStyle = rg;
+    ctx.fillRect(0, 0, W, H);
+
+    var titleW = txtSp('灵脉修仙', cx, cy, 84, goldGrad(cy - 76, cy + 8), 700, 14);
+    drawSeal(cx + titleW / 2 + 16, cy - 64, 34, '灵');
+
+    drawDivider(cy + 40, 0.85);
+    txt('一 击 一 灵 气 · 弟 子 代 代 相 传', cx, cy + 82, 23, C.paperDim, 400, 'center', W - 80);
+
+    var r = Math.min(W * 0.22, H * 0.115);
+    var dy = cy + 150 + r;
+    drawBaguaRing(cx, dy, r + 16, 0.40, elapsed * 0.12);
+    ctx.beginPath();
+    ctx.arc(cx, dy, r, 0, TAU);
+    var dg = ctx.createRadialGradient(cx, dy - r * 0.35, r * 0.05, cx, dy, r);
+    dg.addColorStop(0, 'rgba(52,44,32,0.94)');
+    dg.addColorStop(0.55, 'rgba(26,22,18,0.95)');
+    dg.addColorStop(1, 'rgba(10,8,6,0.96)');
+    ctx.fillStyle = dg;
+    ctx.fill();
+    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = 'rgba(201,162,39,0.60)';
+    ctx.stroke();
+    txt('打 坐', cx, dy + 12, 40, C.paper, 700, 'center');
+
+    var pulse = 0.55 + Math.sin(elapsed * 2.6) * 0.35;
+    ctx.globalAlpha = Math.max(0.30, pulse);
+    txt('轻 触 任 意 处 · 开 始 打 坐', cx, dy + r + 88, 30, C.goldPale, 700, 'center', W - 80);
+    ctx.globalAlpha = 1;
+
+    txt('点击灵台积累灵气 · 雇佣弟子自动修行', cx, H - 120, 20, C.textMute, 400, 'center', W - 80, 'text');
+    txt('飞升转世，换取永久道行', cx, H - 90, 20, C.textMute, 400, 'center', W - 80, 'text');
+  }
+
+  function draw() {
+    var sx = 0, sy = 0;
+    if (shakeT > 0) {
+      sx = (Math.random() - 0.5) * shakeAmp * shakeT * 2;
+      sy = (Math.random() - 0.5) * shakeAmp * shakeT * 2;
+    }
+    ctx.setTransform(dpr * S, 0, 0, dpr * S, sx * dpr * S, sy * dpr * S);
+    ctx.clearRect(-40, -40, W + 80, H + 80);
+
+    drawBackground();
+    if (!state.started) { drawTitle(); return; }
+    drawHeader();
+    drawAltar();
+    drawTabs();
+    drawContent();
+    drawEffects();
+    drawToasts();
+  }
+
+  /* 14. LOOP ------------------------------------------------------------ */
+  var last = 0;
+  function frame(now) {
+    if (!last) last = now;
+    var dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    fpsAcc += dt;
+    fpsFrames++;
+    if (fpsAcc >= 0.5) {
+      fps = Math.round(fpsFrames / fpsAcc);
+      fpsAcc = 0;
+      fpsFrames = 0;
+    }
+    update(dt);
+    draw();
+    requestAnimationFrame(frame);
+  }
+
+  /* 15. STUDIO CONTRACT ------------------------------------------------- */
+  window.__gameState = function () {
+    return {
+      phase: state.started ? 'playing' : 'title',
+      score: Math.floor(state.run),
+      hearts: 3,
+      hero: { x: Math.round(W / 2), y: Math.round(H / 2) },
+      pickups: [],
+      enemies: [],
+      world: { w: Math.round(W), h: Math.round(H) },
+      fps: fps,
+      heroOnScreen: true,
+      qi: Math.floor(state.qi),
+      rate: Math.round(rate() * 100) / 100,
+      daohang: state.daohang,
+      prestiges: state.prestiges
+    };
+  };
+
+  window.__autoplay = function () {
+    if (!state.started) { startRun(); doTap(L.altar.cx, L.altar.cy); return; }
+    doTap(L.altar.cx, L.altar.cy);
+    // best value: highest 产出 per cost among affordable generators
+    var bestI = -1, bestScore = 0;
+    for (var i = 0; i < GENS.length; i++) {
+      var c = unitCost(GENS[i], 1);
+      if (state.qi < c) continue;
+      var s = (GENS[i].rate * genMult(i) * prodMult()) / c;
+      if (s > bestScore) { bestScore = s; bestI = i; }
+    }
+    if (bestI >= 0) buyGen(bestI, 1);
+    for (var u = 0; u < UPGRADES.length; u++) {
+      var up = UPGRADES[u];
+      var lvl = state.up[up.id] || 0;
+      if (lvl < up.max && state.qi >= upCost(up)) { buyUp(up.id); break; }
+    }
+    if (canPrestige() && state.run >= R.prestigeAt * 2) doPrestige();
+  };
+
+  /* 16. BOOT ------------------------------------------------------------ */
+  function loadBackground() {
+    var src = ASSETS.background;
+    if (!src) return;
+    var img = new Image();
+    img.onload = function () { bgImage = img; buildBgCache(); };
+    img.src = src;
+  }
+
+  load();
+  loadBackground();
+  tab = Math.max(0, Math.min(2, Math.floor(R.startTab || 0)));
+  resize();
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', function () { setTimeout(resize, 120); });
+  setInterval(save, 3000);
+  window.addEventListener('pagehide', save);
+  document.addEventListener('visibilitychange', function () { if (document.hidden) save(); });
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body></html>

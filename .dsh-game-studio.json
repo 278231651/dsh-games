@@ -1,0 +1,16 @@
+{
+  "tool": "dsh-game-studio",
+  "version": 1,
+  "games": {
+    "lingmai": {
+      "title": "灵脉修仙",
+      "source": "0fb5a70280e6dad4",
+      "publishedAt": "2026-12-08T16:40:45.410Z",
+      "buildId": "04f74ff890a9",
+      "dimension": "2d",
+      "orientation": "portrait",
+      "cover": "lingmai/cover.jpg"
+    }
+  },
+  "wall": null
+}

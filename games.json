@@ -1,0 +1,19 @@
+{
+  "format": "dsh-games-feed",
+  "version": 1,
+  "name": "278231651 的小游戏",
+  "author": "278231651",
+  "updatedAt": "2026-12-08T16:40:45.410Z",
+  "games": [
+    {
+      "slug": "lingmai",
+      "title": "灵脉修仙",
+      "url": "lingmai/",
+      "cover": "lingmai/cover.jpg",
+      "dimension": "2d",
+      "orientation": "portrait",
+      "publishedAt": "2026-12-08T16:40:45.410Z"
+    }
+  ],
+  "wall": null
+}
