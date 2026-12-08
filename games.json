@@ -3,7 +3,7 @@
   "version": 1,
   "name": "278231651 的小游戏",
   "author": "278231651",
-  "updatedAt": "2026-12-08T16:40:45.410Z",
+  "updatedAt": "2026-12-08T16:43:32.859Z",
   "games": [
     {
       "slug": "lingmai",
@@ -12,7 +12,7 @@
       "cover": "lingmai/cover.jpg",
       "dimension": "2d",
       "orientation": "portrait",
-      "publishedAt": "2026-12-08T16:40:45.410Z"
+      "publishedAt": "2026-12-08T16:43:32.859Z"
     }
   ],
   "wall": null
